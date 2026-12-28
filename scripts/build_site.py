@@ -96,8 +96,9 @@ def page_standby(c, r, idx, rows):
     if w is not None and al:
         med = al[len(al) // 2]
         lower = sum(1 for x in al if x < w) * 100 / len(al)
-        intro += " 절전모드 소비전력은 <b>%s</b>로, 같은 품목 %s개의 중간값 %s%s이며 이보다 적게 쓰는 모델은 %.0f%%입니다." % (
-            watt(w), num(len(al)), watt(med), "보다 낮은 편" if w < med else ("보다 높은 편" if w > med else " 수준"), lower)
+        intro += " 절전모드 소비전력은 <b>%s</b>로, 같은 품목 %s개의 중간값 %s%s입니다." % (
+            watt(w), num(len(al)), watt(med), "보다 낮은 편" if w < med else ("보다 높은 편" if w > med else " 수준"))
+        if lower >= 1: intro += " 이보다 적게 쓰는 모델은 %.0f%%입니다." % lower
     size = v(r, "INCH_SIZE")
     if size:
         peers = sorted(x for x in (number(v(y, "ON_CONS_MST_PWR")) for y in rows if v(y, "INCH_SIZE") == size) if x is not None)
