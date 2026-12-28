@@ -7,6 +7,11 @@ from common import *
 
 def load(n): return json.loads(gzip.decompress((ROOT / "data" / n).read_bytes()).decode("utf-8"))
 RAW = load("items.json.gz")
+STANDBY = set()       # 대기전력저감 신고제품(효율등급이 아니라 대기전력 기준)
+if (ROOT / "data" / "standby.json.gz").exists():
+    for _c, _rows in load("standby.json.gz").items():
+        RAW[_c] = _rows; STANDBY.add(_c)
+def kind(c): return "대기전력" if c in STANDBY else "에너지소비효율"
 TIRE = load("tire.json.gz")
 ASOF = time.strftime("%Y-%m-%d")
 if (ROOT / "data" / "asof.txt").exists(): ASOF = (ROOT / "data" / "asof.txt").read_text().strip()
@@ -25,6 +30,8 @@ LABEL = {"MACH_TERM": "기자재", "FORM_CODE": "형태", "CAPA": "용량", "MAX
          "PROP_OUTPUT_PWR": "정격출력", "R_ACON_CAPA": "정격 냉방능력", "R_HETG_CAPA": "정격 난방능력", "O_C_RGN_HETG_CAPA": "한랭지 난방능력",
          "SMART_OP": "스마트 운전", "MONTH_PWR": "월간 소비전력량", "ONEHOUR_PWR": "1시간 소비전력량", "YEAR_PWR": "연간 소비전력량",
          "COLD_CAPA_SUN": "냉수 용량(순간)", "WARM_CAPA_SUN": "온수 용량(순간)",
+         "TEC_MSR_CONS_PWR": "연간 총 에너지소비량(TEC, kWh)", "SAVE_TIME": "절전 진입 시간(분)", "SAVE_CONS_PWR_MSR": "절전모드 소비전력(W)",
+         "SAVE_CONS_PWR": "절전모드 소비전력(W)", "ON_CONS_MST_PWR": "켜짐 소비전력(W)", "OFF_CONS_PWR": "꺼짐 소비전력(W)", "INCH_SIZE": "화면 크기(인치)",
          "HPRO_YN_NM": "국산·수입", "MANUFAC_MAN_TERM": "제조사", "TEST_ORG_TERM": "시험기관", "APP_NO": "신고번호", "OLDX_MODEL_TERM": "기존 모델"}
 # 산업용 품목은 모델별 페이지 없이 목록만 만든다
 LIST_ONLY = {"변압기", "삼상유도전동기", "멀티전기히트펌프시스템"}
@@ -33,7 +40,7 @@ def v(r, k):
     s = str(r.get(k, "")).strip()
     return "" if s in ("", "NULL", "null", "None", "-") or s.startswith("0(") and "원" in s else s
 def day(s): return s[:10].replace("-", ".") if s else "-"
-def grade(g): return "%s등급" % g if g in ("1", "2", "3", "4", "5") else ("최저기준 충족" if "최저" in g else (g or "-"))
+def grade(g): return "%s등급" % g if g in ("1", "2", "3", "4", "5") else ("기준 미달" if "불만족" in g else ("최저기준 충족" if "최저" in g else (g or "-")))
 def gkey(g): return int(g) if g in ("1", "2", "3", "4", "5") else 9
 def number(s):
     m = re.search(r"[\d,]+(?:\.\d+)?", s or "")
@@ -73,8 +80,8 @@ def grade_table(c):
 
 def page_model(c, r, idx, rows):
     m, e, g = v(r, "MODEL_TERM"), v(r, "ENTE_TERM"), v(r, "GRADE")
-    body = head("%s — %s 에너지소비효율" % (esc(m), esc(c)), "%s · %s" % (esc(e), grade(g)))
-    intro = "<b>%s</b>의 %s <b>%s</b>의 에너지소비효율은 <b>%s</b>입니다. 같은 품목의 신고 모델 %s개 중 " % (esc(e), esc(c), esc(m), grade(g), num(len(rows)))
+    body = head("%s — %s %s" % (esc(m), esc(c), kind(c)), "%s · %s" % (esc(e), grade(g)))
+    intro = "<b>%s</b>의 %s <b>%s</b>의 %s은 <b>%s</b>입니다. 같은 품목의 신고 모델 %s개 중 " % (esc(e), esc(c), esc(m), "대기전력저감 기준 판정" if c in STANDBY else "에너지소비효율", grade(g), num(len(rows)))
     if gkey(g) < 9:
         better = sum(n for x, n in STAT[c].items() if gkey(x) <= gkey(g))
         intro += "%s 이상(같거나 더 좋은 등급)은 %.0f%%입니다." % (grade(g), better * 100 / len(rows))
@@ -97,19 +104,19 @@ def page_model(c, r, idx, rows):
     body += h2("🔁 비슷한 시기의 %s" % esc(c)) + table(["모델명", "업체", "등급"], [[mcell(x), alink(copath(v(x, "ENTE_TERM")), v(x, "ENTE_TERM")), grade(v(x, "GRADE"))] for x in near])
     body += note()
     p = mpath(r)
-    page(p, "%s %s 에너지소비효율 %s — %s" % (m, c, grade(g), e), "%s %s %s의 에너지소비효율등급 %s, 소비전력·용량 등 신고 정보." % (e, c, m, grade(g)), body,
+    page(p, "%s %s %s %s — %s" % (m, c, kind(c), grade(g), e), "%s %s %s의 %s %s, 소비전력 등 신고 정보." % (e, c, m, kind(c), grade(g)), body,
          crumbs=[("홈", "/"), (c, capath(c)), (m, p)], prio="0.4")
 
 def pages_category(c):
     rows = sorted(CATS[c], key=lambda r: (gkey(v(r, "GRADE")), [-ord(ch) for ch in v(r, "SHIP_PRARG_DD")]))
     top = collections.Counter(v(r, "ENTE_TERM") for r in rows).most_common(12)
     def render(part, i, tot, nav, path):
-        body = head("%s 에너지소비효율 등급 %s개 모델" % (esc(c), num(len(rows))), "등급이 좋은 순")
+        body = head("%s %s %s개 모델" % (esc(c), "대기전력 신고" if c in STANDBY else "에너지소비효율 등급", num(len(rows))), "최근 신고 순" if c in STANDBY else "등급이 좋은 순")
         if i == 1:
             body += lead("한국에너지공단에 신고된 <b>%s</b> %s개 모델의 등급 분포와 목록입니다." % (esc(c), num(len(rows)))) + \
                 h2("📊 등급 분포") + grade_table(c) + h2("🏭 모델이 많은 업체") + chips([("%s %d" % (n, m), copath(n)) for n, m in top])
         body += ad() + table(["모델명", "업체", "등급", "출시(예정)일"], [[mcell(r), alink(copath(v(r, "ENTE_TERM")), v(r, "ENTE_TERM")), grade(v(r, "GRADE")), day(v(r, "SHIP_PRARG_DD"))] for r in part]) + nav + note()
-        page(path, "%s 1등급 모델 — 에너지효율 등급 목록%s" % (c, "" if i == 1 else " (%d쪽)" % i), "%s %s개 모델의 에너지소비효율 등급, 업체, 출시일." % (c, num(len(rows))), body,
+        page(path, ("%s 대기전력 신고 모델 목록%s" if c in STANDBY else "%s 1등급 모델 — 에너지효율 등급 목록%s") % (c, "" if i == 1 else " (%d쪽)" % i), "%s %s개 모델의 %s, 업체." % (c, num(len(rows)), "대기전력" if c in STANDBY else "에너지소비효율 등급"), body,
              crumbs=[("홈", "/"), (c, capath(c))], prio="0.7" if i == 1 else "0.4", coupang=i == 1)
     paged(capath(c), rows, 200, render)
 
@@ -236,7 +243,7 @@ def main():
     for e in BYCO: pages_company(e)
     index += [[e, "업체 · 모델 %d" % len(x), copath(e)] for e, x in BYCO.items()]
     index += [[s, "타이어 규격 · %d종" % len(k), szpath(s)] for s, k in SIZE.items()] + [["%s %s" % p, "타이어", ptpath(p)] for p in PATT]
-    static_files(index, h2("📚 출처") + lead("한국에너지공단 ‘에너지소비효율 등급 제품 정보’(공공데이터포털 15100647)와 ‘타이어 에너지소비효율 등급’(15101181)을 %s에 수집했습니다. 사업자등록번호는 싣지 않습니다." % ASOF) +
+    static_files(index, h2("📚 출처") + lead("한국에너지공단 ‘에너지소비효율 등급 제품 정보’(공공데이터포털 15100647)와 ‘타이어 에너지소비효율 등급’(15101181), ‘대기전력저감 프로그램 신고제품’(15118834)을 %s에 수집했습니다. 사업자등록번호는 싣지 않습니다." % ASOF) +
                  h2("🧭 정리 방법") + lead("같은 업체의 같은 모델은 가장 최근 신고 한 건으로 정리했습니다. 산업용 품목(변압기·전동기 등)은 목록으로만 제공합니다.") +
                  h2("⚠️ 한계") + lead(DISCLAIMER))
     write_sitemaps()
