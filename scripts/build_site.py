@@ -78,7 +78,49 @@ def grade_table(c):
     total = len(CATS[c])
     return table(["등급", "모델 수", "비율"], [[grade(g), num(n), "%.1f%%" % (n * 100 / total)] for g, n in sorted(STAT[c].items(), key=lambda x: (gkey(x[0]), x[0]))], (1, 2))
 
+def sleepw(r): return number(v(r, "SAVE_CONS_PWR") or v(r, "SAVE_CONS_PWR_MSR"))
+def watt(x): return "-" if x is None else "%gW" % x
+def standby_cols(c): return ["모델명", "업체", "절전모드 소비전력", "화면 크기" if c == "모니터" else "연간 에너지소비량(kWh)"]
+def standby_row(c, r):
+    return [mcell(r), alink(copath(v(r, "ENTE_TERM")), v(r, "ENTE_TERM")), watt(sleepw(r)), esc(v(r, "INCH_SIZE" if c == "모니터" else "TEC_MSR_CONS_PWR")) or "-"]
+_SW = {}
+def sleep_stat(c):
+    if c not in _SW: _SW[c] = sorted(x for x in (sleepw(r) for r in CATS[c]) if x is not None)
+    return _SW[c]
+
+def page_standby(c, r, idx, rows):
+    m, e = v(r, "MODEL_TERM"), v(r, "ENTE_TERM")
+    w, al = sleepw(r), sleep_stat(c)
+    body = head("%s — %s 대기전력" % (esc(m), esc(c)), "%s · 절전모드 %s" % (esc(e), watt(w)))
+    intro = "<b>%s</b>의 %s <b>%s</b>은(는) 대기전력저감 프로그램에 신고된 제품입니다(판정: %s)." % (esc(e), esc(c), esc(m), grade(v(r, "GRADE")))
+    if w is not None and al:
+        med = al[len(al) // 2]
+        lower = sum(1 for x in al if x < w) * 100 / len(al)
+        intro += " 절전모드 소비전력은 <b>%s</b>로, 같은 품목 %s개의 중간값 %s%s이며 이보다 적게 쓰는 모델은 %.0f%%입니다." % (
+            watt(w), num(len(al)), watt(med), "보다 낮은 편" if w < med else ("보다 높은 편" if w > med else " 수준"), lower)
+    size = v(r, "INCH_SIZE")
+    if size:
+        peers = sorted(x for x in (number(v(y, "ON_CONS_MST_PWR")) for y in rows if v(y, "INCH_SIZE") == size) if x is not None)
+        on = number(v(r, "ON_CONS_MST_PWR"))
+        if on is not None and len(peers) > 4: intro += " 화면을 켰을 때는 %s를 쓰며, 같은 %s인치 %s개의 중간값은 %s입니다." % (watt(on), esc(size), num(len(peers)), watt(peers[len(peers) // 2]))
+    body += lead(intro) + ad()
+    info = [["모델명", esc(m)], ["업체", alink(copath(e), e)], ["품목", alink(capath(c), c)], ["판정", grade(v(r, "GRADE"))]]
+    info += [[n, esc(v(r, k))] for k, n in LABEL.items() if v(r, k) and k != "MACH_TERM"]
+    body += h2("📋 신고 정보") + table(["항목", "내용"], info)
+    if w is not None:
+        kwh = w * 24 * 365 / 1000
+        body += h2("💡 절전모드로 1년 내내 둘 때") + lead("절전모드 %s로 하루 24시간, 1년을 두면 약 <b>%.1f kWh</b>, kWh당 %d원으로 단순 계산해 약 <b>%s원</b>입니다. 사용하지 않을 때 플러그를 뽑으면 이 전력도 아낄 수 있습니다." % (watt(w), kwh, WON, num(int(kwh * WON))))
+    same = [x for cc, x in BYCO[e] if cc == c and x is not r][:10]
+    if same: body += h2("🏭 %s의 다른 %s" % (esc(e), esc(c))) + table(standby_cols(c), [standby_row(c, x) for x in same])
+    near = [rows[(idx + k) % len(rows)] for k in range(1, min(9, len(rows)))]
+    body += h2("🔁 다른 %s" % esc(c)) + table(standby_cols(c), [standby_row(c, x) for x in near])
+    body += note()
+    p = mpath(r)
+    page(p, "%s %s 대기전력 %s — %s" % (m, c, watt(w), e), "%s %s %s의 절전모드 소비전력 %s, 대기전력저감 판정." % (e, c, m, watt(w)), body,
+         crumbs=[("홈", "/"), (c, capath(c)), (m, p)], prio="0.4")
+
 def page_model(c, r, idx, rows):
+    if c in STANDBY: return page_standby(c, r, idx, rows)
     m, e, g = v(r, "MODEL_TERM"), v(r, "ENTE_TERM"), v(r, "GRADE")
     body = head("%s — %s %s" % (esc(m), esc(c), kind(c)), "%s · %s" % (esc(e), grade(g)))
     intro = "<b>%s</b>의 %s <b>%s</b>의 %s은 <b>%s</b>입니다. 같은 품목의 신고 모델 %s개 중 " % (esc(e), esc(c), esc(m), "대기전력저감 기준 판정" if c in STANDBY else "에너지소비효율", grade(g), num(len(rows)))
@@ -109,13 +151,15 @@ def page_model(c, r, idx, rows):
 
 def pages_category(c):
     rows = sorted(CATS[c], key=lambda r: (gkey(v(r, "GRADE")), [-ord(ch) for ch in v(r, "SHIP_PRARG_DD")]))
+    if c in STANDBY: rows = sorted(CATS[c], key=lambda r: (999 if sleepw(r) is None else sleepw(r), v(r, "MODEL_TERM")))
     top = collections.Counter(v(r, "ENTE_TERM") for r in rows).most_common(12)
     def render(part, i, tot, nav, path):
-        body = head("%s %s %s개 모델" % (esc(c), "대기전력 신고" if c in STANDBY else "에너지소비효율 등급", num(len(rows))), "최근 신고 순" if c in STANDBY else "등급이 좋은 순")
+        body = head("%s %s %s개 모델" % (esc(c), "대기전력 신고" if c in STANDBY else "에너지소비효율 등급", num(len(rows))), "절전모드 소비전력이 낮은 순" if c in STANDBY else "등급이 좋은 순")
         if i == 1:
             body += lead("한국에너지공단에 신고된 <b>%s</b> %s개 모델의 등급 분포와 목록입니다." % (esc(c), num(len(rows)))) + \
-                h2("📊 등급 분포") + grade_table(c) + h2("🏭 모델이 많은 업체") + chips([("%s %d" % (n, m), copath(n)) for n, m in top])
-        body += ad() + table(["모델명", "업체", "등급", "출시(예정)일"], [[mcell(r), alink(copath(v(r, "ENTE_TERM")), v(r, "ENTE_TERM")), grade(v(r, "GRADE")), day(v(r, "SHIP_PRARG_DD"))] for r in part]) + nav + note()
+                ("" if c in STANDBY else h2("📊 등급 분포") + grade_table(c)) + h2("🏭 모델이 많은 업체") + chips([("%s %d" % (n, m), copath(n)) for n, m in top])
+        if c in STANDBY: body += ad() + table(standby_cols(c), [standby_row(c, r) for r in part]) + nav + note()
+        else: body += ad() + table(["모델명", "업체", "등급", "출시(예정)일"], [[mcell(r), alink(copath(v(r, "ENTE_TERM")), v(r, "ENTE_TERM")), grade(v(r, "GRADE")), day(v(r, "SHIP_PRARG_DD"))] for r in part]) + nav + note()
         page(path, ("%s 대기전력 신고 모델 목록%s" if c in STANDBY else "%s 1등급 모델 — 에너지효율 등급 목록%s") % (c, "" if i == 1 else " (%d쪽)" % i), "%s %s개 모델의 %s, 업체." % (c, num(len(rows)), "대기전력" if c in STANDBY else "에너지소비효율 등급"), body,
              crumbs=[("홈", "/"), (c, capath(c))], prio="0.7" if i == 1 else "0.4", coupang=i == 1)
     paged(capath(c), rows, 200, render)
